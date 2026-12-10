@@ -67,6 +67,7 @@ import {
 	VERSION,
 } from "../../config.ts";
 import { type AgentSession, type AgentSessionEvent, parseSkillBlock } from "../../core/agent-session.ts";
+import { undoLastCheckpoint } from "../../core/checkpoints.ts";
 import { type AgentSessionRuntime, SessionImportFileNotFoundError } from "../../core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
 import {
@@ -107,6 +108,15 @@ import { DefaultPackageManager } from "../../core/package-manager.ts";
 import { compareProviders } from "../../core/preferred-providers.ts";
 import { findMatchingProviders } from "../../core/provider-matching.ts";
 import { RADIUS_PROVIDER_ID } from "../../core/radius.ts";
+import {
+	checkConnectivity,
+	type CustomApiFormat,
+	type CustomProviderInput,
+	normalizeBaseUrl,
+	parseContextWindow,
+	saveCustomProvider,
+	validateCustomProviderInput,
+} from "../../core/custom-provider-wizard.ts";
 import { planRadiusMcpServer } from "../../core/radius-mcp.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import {
@@ -214,6 +224,8 @@ import { InteractiveThemeController } from "./theme/theme-controller.ts";
 import { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
 
 export { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
+
+const CUSTOM_API_OPTION_ID = "custom-api";
 
 /** Interface for components that can be expanded/collapsed */
 interface Expandable {
@@ -3431,6 +3443,15 @@ export class InteractiveMode {
 				await this.handleClearCommand();
 				return;
 			}
+			if (text === "/undo") {
+				this.editor.setText("");
+				const result = undoLastCheckpoint({
+					cwd: this.sessionManager.getCwd(),
+					sessionId: this.sessionManager.getSessionId(),
+				});
+				this.showStatus(result.message);
+				return;
+			}
 			if (text === "/compact" || text.startsWith("/compact ")) {
 				const customInstructions = text.startsWith("/compact ") ? text.slice(9).trim() : undefined;
 				this.editor.setText("");
@@ -6173,12 +6194,25 @@ export class InteractiveMode {
 			return;
 		}
 
+		const customOption: AuthSelectorProvider = {
+			id: CUSTOM_API_OPTION_ID,
+			name: "自定义 API",
+			authType: "api_key",
+		};
+		// The custom wizard only collects an API key, so it must not appear in the OAuth-only list.
+		const allOptions = authType === "oauth" ? providerOptions : [customOption, ...providerOptions];
+
 		this.showSelector((done) => {
 			const selector = new OAuthSelectorComponent(
 				"login",
-				providerOptions,
+				allOptions,
 				async (providerId, selectedAuthType) => {
 					done();
+
+					if (providerId === CUSTOM_API_OPTION_ID) {
+						void this.startCustomApiWizard();
+						return;
+					}
 
 					const providerOption = providerOptions.find(
 						(provider) => provider.id === providerId && provider.authType === selectedAuthType,
@@ -6203,6 +6237,174 @@ export class InteractiveMode {
 				this.ui,
 			);
 			return { component: selector, focus: selector, dispose: () => selector.dispose() };
+		});
+	}
+
+	private async startCustomApiWizard(): Promise<void> {
+		const restoreEditor = () => {
+			this.editorContainer.clear();
+			this.editorContainer.addChild(this.editor);
+			this.ui.setFocus(this.editor);
+			this.ui.requestRender();
+		};
+
+		try {
+			const format = await this.showWizardFormatStep();
+			const dialog = new LoginDialogComponent(this.ui, CUSTOM_API_OPTION_ID, () => {}, "自定义 API");
+			this.editorContainer.clear();
+			this.editorContainer.addChild(dialog);
+			this.ui.setFocus(dialog);
+			this.ui.requestRender();
+
+			const baseUrlPlaceholder = format === "openai-completions" ? "https://com.example.cn/v1" : "https://com.example.cn";
+			const baseUrl = await this.showWizardInputStep(
+				dialog,
+				"输入 Base URL",
+				baseUrlPlaceholder,
+				(value) => (value === "" ? "Base URL 不能为空" : undefined),
+			);
+			const apiKey = await this.showWizardInputStep(dialog, "输入 API key", undefined, (value) =>
+				value === "" ? "API key 不能为空" : undefined,
+			);
+			const modelId = await this.showWizardInputStep(dialog, "输入模型 ID", "gpt-4o", (value) =>
+				value === "" ? "模型 ID 不能为空" : undefined,
+			);
+			const contextWindow = await this.showWizardInputStep(
+				dialog,
+				"输入上下文窗口（0 使用默认值 128000）",
+				"128000",
+				(value) => {
+					const parsed = parseContextWindow(value);
+					return parsed.ok ? undefined : parsed.message;
+				},
+			);
+			const reasoning = await this.showWizardReasoningStep();
+
+			const validation = validateCustomProviderInput({
+				format,
+				baseUrl,
+				apiKey,
+				modelId,
+				contextWindow,
+				reasoning,
+			});
+
+			if (!validation.ok) {
+				restoreEditor();
+				this.showError(validation.message);
+				return;
+			}
+
+			const input = validation.value;
+			const connectivity = await checkConnectivity(input);
+			if (!connectivity.ok) {
+				restoreEditor();
+				this.showError(`连通性校验失败: ${connectivity.detail}`);
+				return;
+			}
+
+			const saveResult = await saveCustomProvider(input, { overwrite: false });
+
+			if (!saveResult.ok) {
+				if ("conflict" in saveResult && saveResult.conflict) {
+					const overwrite = await this.showWizardOverwriteStep(input.modelId);
+					if (!overwrite) {
+						restoreEditor();
+						this.showStatus("已取消，未写入任何配置");
+						return;
+					}
+					const retryResult = await saveCustomProvider(input, { overwrite: true });
+					if (!retryResult.ok) {
+						restoreEditor();
+						this.showError("error" in retryResult ? retryResult.error : "保存失败");
+						return;
+					}
+				} else {
+					restoreEditor();
+					this.showError("error" in saveResult ? saveResult.error : "保存失败");
+					return;
+				}
+			}
+
+			restoreEditor();
+			const providerId = `custom-${input.modelId}`;
+			await this.session.modelRuntime.refresh({ providers: [providerId] });
+			await this.updateAvailableProviderCount();
+			this.footer.invalidate();
+			this.showStatus(`已添加模型 ${input.modelId}，用 /model 选择`);
+		} catch (error: unknown) {
+			restoreEditor();
+			const errorMsg = error instanceof Error ? error.message : String(error);
+			if (errorMsg === "Login cancelled") {
+				this.ui.requestRender();
+			} else {
+				this.showError(`向导失败: ${errorMsg}`);
+			}
+		}
+	}
+
+	private async showWizardFormatStep(): Promise<CustomApiFormat> {
+		return new Promise((resolve, reject) => {
+			const selector = new ExtensionSelectorComponent(
+				"选择接口格式",
+				["OpenAI Chat Completions", "Anthropic Messages"],
+				(option) => {
+					resolve(option === "OpenAI Chat Completions" ? "openai-completions" : "anthropic-messages");
+				},
+				() => reject(new Error("Login cancelled")),
+			);
+			this.editorContainer.clear();
+			this.editorContainer.addChild(selector);
+			this.ui.setFocus(selector);
+			this.ui.requestRender();
+		});
+	}
+
+	private async showWizardInputStep(
+		dialog: LoginDialogComponent,
+		message: string,
+		placeholder: string | undefined,
+		validate: (value: string) => string | undefined,
+	): Promise<string> {
+		for (;;) {
+			const value = (await dialog.showPrompt(message, placeholder)).trim();
+			const error = validate(value);
+			if (!error) return value;
+			dialog.showDetails([theme.fg("warning", error)]);
+		}
+	}
+
+	private async showWizardReasoningStep(): Promise<boolean> {
+		return new Promise((resolve, reject) => {
+			const selector = new ExtensionSelectorComponent(
+				"该模型是否支持思考",
+				["支持思考", "不支持思考"],
+				(option) => {
+					resolve(option === "支持思考");
+				},
+				() => reject(new Error("Login cancelled")),
+			);
+			this.editorContainer.clear();
+			this.editorContainer.addChild(selector);
+			this.ui.setFocus(selector);
+			this.ui.requestRender();
+		});
+	}
+
+	private async showWizardOverwriteStep(modelId: string): Promise<boolean> {
+		return new Promise((resolve, reject) => {
+			const selector = new ExtensionSelectorComponent(
+				`模型 ${modelId} 已存在，是否覆盖？`,
+				["覆盖", "取消"],
+				(option) => {
+					resolve(option === "覆盖");
+				},
+				() => reject(new Error("Login cancelled")),
+			);
+			this.editorContainer.clear();
+			this.editorContainer.addChild(selector);
+			this.ui.setFocus(selector);
+			this.ui.requestRender();
 		});
 	}
 

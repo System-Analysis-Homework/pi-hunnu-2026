@@ -2,6 +2,7 @@ import { mkdir as fsMkdir, writeFile as fsWriteFile } from "fs/promises";
 import { dirname } from "path";
 import { type Static, Type } from "typebox";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
+import { captureBeforeWrite } from "../checkpoints.ts";
 import { withFileMutationQueue } from "./file-mutation-queue.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { writeRenderers } from "./renderers/write.ts";
@@ -77,6 +78,13 @@ export function createWriteToolDefinition(
 				await ops.mkdir(dir);
 				throwIfAborted();
 
+				// Snapshot the previous bytes (or the "created" marker) so /undo can restore them.
+				captureBeforeWrite({
+					cwd: ctx?.sessionManager.getCwd() ?? resolveToCwd(".", ctx?.cwd || cwd),
+					sessionId: ctx?.sessionManager.getSessionId() ?? "default",
+					tool: "write",
+					absolutePath,
+				});
 				// Write the file contents.
 				await ops.writeFile(absolutePath, content);
 				throwIfAborted();

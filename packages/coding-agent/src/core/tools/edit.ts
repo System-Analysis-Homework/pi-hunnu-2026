@@ -10,6 +10,7 @@ import {
 	generateEditDiff,
 	normalizeToLF,
 } from "./edit-diff.ts";
+import { captureBeforeWrite } from "../checkpoints.ts";
 import { withFileMutationQueue } from "./file-mutation-queue.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { type EditRenderState, editRenderers } from "./renderers/edit.ts";
@@ -198,6 +199,13 @@ export function createEditToolDefinition(
 				// the original is the normalized text, and the normalized result is already final.
 				const finalContent =
 					bom + (content === normalizedContent ? newContent : applyReplacementsToOriginal(content, replacements));
+				// Snapshot the previous bytes so /undo can restore them.
+				captureBeforeWrite({
+					cwd: ctx?.sessionManager.getCwd() ?? resolveToCwd(".", ctx?.cwd || cwd),
+					sessionId: ctx?.sessionManager.getSessionId() ?? "default",
+					tool: "edit",
+					absolutePath,
+				});
 				await ops.writeFile(absolutePath, finalContent);
 				throwIfAborted();
 
