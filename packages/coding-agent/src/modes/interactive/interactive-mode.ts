@@ -6240,13 +6240,6 @@ export class InteractiveMode {
 	}
 
 	private async startCustomApiWizard(): Promise<void> {
-		const dialog = new LoginDialogComponent(this.ui, CUSTOM_API_OPTION_ID, () => {}, "自定义 API");
-
-		this.editorContainer.clear();
-		this.editorContainer.addChild(dialog);
-		this.ui.setFocus(dialog);
-		this.ui.requestRender();
-
 		const restoreEditor = () => {
 			this.editorContainer.clear();
 			this.editorContainer.addChild(this.editor);
@@ -6255,12 +6248,36 @@ export class InteractiveMode {
 		};
 
 		try {
-			const format = await this.showWizardFormatStep(dialog);
-			const baseUrl = await this.showWizardInputStep(dialog, "输入 Base URL", "https://api.example.com");
-			const apiKey = await this.showWizardInputStep(dialog, "输入 API key", "sk-...");
-			const modelId = await this.showWizardInputStep(dialog, "输入模型 ID", "gpt-4o");
-			const contextWindow = await this.showWizardInputStep(dialog, "输入上下文窗口（0 使用默认值 128000）", "128000");
-			const reasoning = await this.showWizardReasoningStep(dialog);
+			const format = await this.showWizardFormatStep();
+			const dialog = new LoginDialogComponent(this.ui, CUSTOM_API_OPTION_ID, () => {}, "自定义 API");
+			this.editorContainer.clear();
+			this.editorContainer.addChild(dialog);
+			this.ui.setFocus(dialog);
+			this.ui.requestRender();
+
+			const baseUrlPlaceholder = format === "openai-completions" ? "https://com.example.cn/v1" : "https://com.example.cn";
+			const baseUrl = await this.showWizardInputStep(
+				dialog,
+				"输入 Base URL",
+				baseUrlPlaceholder,
+				(value) => (value === "" ? "Base URL 不能为空" : undefined),
+			);
+			const apiKey = await this.showWizardInputStep(dialog, "输入 API key", undefined, (value) =>
+				value === "" ? "API key 不能为空" : undefined,
+			);
+			const modelId = await this.showWizardInputStep(dialog, "输入模型 ID", "gpt-4o", (value) =>
+				value === "" ? "模型 ID 不能为空" : undefined,
+			);
+			const contextWindow = await this.showWizardInputStep(
+				dialog,
+				"输入上下文窗口（0 使用默认值 128000）",
+				"128000",
+				(value) => {
+					const parsed = parseContextWindow(value);
+					return parsed.ok ? undefined : parsed.message;
+				},
+			);
+			const reasoning = await this.showWizardReasoningStep();
 
 			const validation = validateCustomProviderInput({
 				format,
@@ -6286,26 +6303,29 @@ export class InteractiveMode {
 			}
 
 			const saveResult = await saveCustomProvider(input, { overwrite: false });
-			restoreEditor();
 
 			if (!saveResult.ok) {
 				if ("conflict" in saveResult && saveResult.conflict) {
 					const overwrite = await this.showWizardOverwriteStep(input.modelId);
 					if (!overwrite) {
+						restoreEditor();
 						this.showStatus("已取消，未写入任何配置");
 						return;
 					}
 					const retryResult = await saveCustomProvider(input, { overwrite: true });
 					if (!retryResult.ok) {
+						restoreEditor();
 						this.showError("error" in retryResult ? retryResult.error : "保存失败");
 						return;
 					}
 				} else {
+					restoreEditor();
 					this.showError("error" in saveResult ? saveResult.error : "保存失败");
 					return;
 				}
 			}
 
+			restoreEditor();
 			const providerId = `custom-${input.modelId}`;
 			await this.session.modelRuntime.refresh({ providers: [providerId] });
 			await this.updateAvailableProviderCount();
@@ -6322,7 +6342,7 @@ export class InteractiveMode {
 		}
 	}
 
-	private async showWizardFormatStep(dialog: LoginDialogComponent): Promise<CustomApiFormat> {
+	private async showWizardFormatStep(): Promise<CustomApiFormat> {
 		return new Promise((resolve, reject) => {
 			const selector = new ExtensionSelectorComponent(
 				"选择接口格式",
@@ -6336,15 +6356,24 @@ export class InteractiveMode {
 			this.editorContainer.addChild(selector);
 			this.ui.setFocus(selector);
 			this.ui.requestRender();
-			selector.dispose = () => {};
 		});
 	}
 
-	private async showWizardInputStep(dialog: LoginDialogComponent, message: string, placeholder: string): Promise<string> {
-		return dialog.showPrompt(message, placeholder);
+	private async showWizardInputStep(
+		dialog: LoginDialogComponent,
+		message: string,
+		placeholder: string | undefined,
+		validate: (value: string) => string | undefined,
+	): Promise<string> {
+		for (;;) {
+			const value = (await dialog.showPrompt(message, placeholder)).trim();
+			const error = validate(value);
+			if (!error) return value;
+			dialog.showDetails([theme.fg("warning", error)]);
+		}
 	}
 
-	private async showWizardReasoningStep(dialog: LoginDialogComponent): Promise<boolean> {
+	private async showWizardReasoningStep(): Promise<boolean> {
 		return new Promise((resolve, reject) => {
 			const selector = new ExtensionSelectorComponent(
 				"该模型是否支持思考",
@@ -6358,7 +6387,6 @@ export class InteractiveMode {
 			this.editorContainer.addChild(selector);
 			this.ui.setFocus(selector);
 			this.ui.requestRender();
-			selector.dispose = () => {};
 		});
 	}
 
@@ -6376,7 +6404,6 @@ export class InteractiveMode {
 			this.editorContainer.addChild(selector);
 			this.ui.setFocus(selector);
 			this.ui.requestRender();
-			selector.dispose = () => {};
 		});
 	}
 
