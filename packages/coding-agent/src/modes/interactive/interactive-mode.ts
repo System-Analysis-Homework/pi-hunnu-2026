@@ -6199,7 +6199,8 @@ export class InteractiveMode {
 			name: "自定义 API",
 			authType: "api_key",
 		};
-		const allOptions = [customOption, ...providerOptions];
+		// The custom wizard only collects an API key, so it must not appear in the OAuth-only list.
+		const allOptions = authType === "oauth" ? providerOptions : [customOption, ...providerOptions];
 
 		this.showSelector((done) => {
 			const selector = new OAuthSelectorComponent(
