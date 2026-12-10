@@ -201,8 +201,8 @@ export class FooterComponent implements Component {
 		const compactHint = contextPercentValue > 80 ? " · /compact" : "";
 		const contextPercentDisplay =
 			contextPercent === "?"
-				? `?/${formatTokens(contextWindow)}${autoIndicator}`
-				: `${contextPercent}%/${formatTokens(contextWindow)}${autoIndicator}${compactHint}`;
+				? `ctx ?/${formatTokens(contextWindow)}${autoIndicator}`
+				: `ctx ${contextPercent}%/${formatTokens(contextWindow)}${autoIndicator}${compactHint}`;
 		if (contextPercentValue > 90) {
 			contextPercentStr = theme.fg("error", contextPercentDisplay);
 		} else if (contextPercentValue > 80) {

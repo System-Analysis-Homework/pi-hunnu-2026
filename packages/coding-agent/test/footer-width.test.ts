@@ -286,7 +286,7 @@ describe("FooterComponent width handling", () => {
 		const footer = new FooterComponent(session, createFooterData(1));
 		const stats = stripAnsi(footer.render(120)[1]);
 
-		expect(stats).toContain("85.0%");
+		expect(stats).toContain("ctx 85.0%");
 		expect(stats).toContain("/compact");
 	});
 
@@ -295,7 +295,7 @@ describe("FooterComponent width handling", () => {
 		const footer = new FooterComponent(session, createFooterData(1));
 		const stats = stripAnsi(footer.render(120)[1]);
 
-		expect(stats).toContain("50.0%");
+		expect(stats).toContain("ctx 50.0%");
 		expect(stats).not.toContain("/compact");
 	});
 });
