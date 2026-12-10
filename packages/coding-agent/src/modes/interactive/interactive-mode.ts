@@ -6290,11 +6290,20 @@ export class InteractiveMode {
 
 			if (!saveResult.ok) {
 				if ("conflict" in saveResult && saveResult.conflict) {
-					this.showError(`模型 ${input.modelId} 已存在。是否覆盖？`);
+					const overwrite = await this.showWizardOverwriteStep(input.modelId);
+					if (!overwrite) {
+						this.showStatus("已取消，未写入任何配置");
+						return;
+					}
+					const retryResult = await saveCustomProvider(input, { overwrite: true });
+					if (!retryResult.ok) {
+						this.showError("error" in retryResult ? retryResult.error : "保存失败");
+						return;
+					}
+				} else {
+					this.showError("error" in saveResult ? saveResult.error : "保存失败");
 					return;
 				}
-				this.showError("error" in saveResult ? saveResult.error : "保存失败");
-				return;
 			}
 
 			const providerId = `custom-${input.modelId}`;
@@ -6342,6 +6351,24 @@ export class InteractiveMode {
 				["支持思考", "不支持思考"],
 				(option) => {
 					resolve(option === "支持思考");
+				},
+				() => reject(new Error("Login cancelled")),
+			);
+			this.editorContainer.clear();
+			this.editorContainer.addChild(selector);
+			this.ui.setFocus(selector);
+			this.ui.requestRender();
+			selector.dispose = () => {};
+		});
+	}
+
+	private async showWizardOverwriteStep(modelId: string): Promise<boolean> {
+		return new Promise((resolve, reject) => {
+			const selector = new ExtensionSelectorComponent(
+				`模型 ${modelId} 已存在，是否覆盖？`,
+				["覆盖", "取消"],
+				(option) => {
+					resolve(option === "覆盖");
 				},
 				() => reject(new Error("Login cancelled")),
 			);
