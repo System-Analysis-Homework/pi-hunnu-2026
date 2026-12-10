@@ -108,6 +108,15 @@ import { DefaultPackageManager } from "../../core/package-manager.ts";
 import { compareProviders } from "../../core/preferred-providers.ts";
 import { findMatchingProviders } from "../../core/provider-matching.ts";
 import { RADIUS_PROVIDER_ID } from "../../core/radius.ts";
+import {
+	checkConnectivity,
+	type CustomApiFormat,
+	type CustomProviderInput,
+	normalizeBaseUrl,
+	parseContextWindow,
+	saveCustomProvider,
+	validateCustomProviderInput,
+} from "../../core/custom-provider-wizard.ts";
 import { planRadiusMcpServer } from "../../core/radius-mcp.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import {
@@ -215,6 +224,8 @@ import { InteractiveThemeController } from "./theme/theme-controller.ts";
 import { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
 
 export { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
+
+const CUSTOM_API_OPTION_ID = "custom-api";
 
 /** Interface for components that can be expanded/collapsed */
 interface Expandable {
@@ -6183,12 +6194,24 @@ export class InteractiveMode {
 			return;
 		}
 
+		const customOption: AuthSelectorProvider = {
+			id: CUSTOM_API_OPTION_ID,
+			name: "自定义 API",
+			authType: "api_key",
+		};
+		const allOptions = [customOption, ...providerOptions];
+
 		this.showSelector((done) => {
 			const selector = new OAuthSelectorComponent(
 				"login",
-				providerOptions,
+				allOptions,
 				async (providerId, selectedAuthType) => {
 					done();
+
+					if (providerId === CUSTOM_API_OPTION_ID) {
+						void this.startCustomApiWizard();
+						return;
+					}
 
 					const providerOption = providerOptions.find(
 						(provider) => provider.id === providerId && provider.authType === selectedAuthType,
@@ -6213,6 +6236,120 @@ export class InteractiveMode {
 				this.ui,
 			);
 			return { component: selector, focus: selector, dispose: () => selector.dispose() };
+		});
+	}
+
+	private async startCustomApiWizard(): Promise<void> {
+		const dialog = new LoginDialogComponent(this.ui, CUSTOM_API_OPTION_ID, () => {}, "自定义 API");
+
+		this.editorContainer.clear();
+		this.editorContainer.addChild(dialog);
+		this.ui.setFocus(dialog);
+		this.ui.requestRender();
+
+		const restoreEditor = () => {
+			this.editorContainer.clear();
+			this.editorContainer.addChild(this.editor);
+			this.ui.setFocus(this.editor);
+			this.ui.requestRender();
+		};
+
+		try {
+			const format = await this.showWizardFormatStep(dialog);
+			const baseUrl = await this.showWizardInputStep(dialog, "输入 Base URL", "https://api.example.com");
+			const apiKey = await this.showWizardInputStep(dialog, "输入 API key", "sk-...");
+			const modelId = await this.showWizardInputStep(dialog, "输入模型 ID", "gpt-4o");
+			const contextWindow = await this.showWizardInputStep(dialog, "输入上下文窗口（0 使用默认值 128000）", "128000");
+			const reasoning = await this.showWizardReasoningStep(dialog);
+
+			const validation = validateCustomProviderInput({
+				format,
+				baseUrl,
+				apiKey,
+				modelId,
+				contextWindow,
+				reasoning,
+			});
+
+			if (!validation.ok) {
+				restoreEditor();
+				this.showError(validation.message);
+				return;
+			}
+
+			const input = validation.value;
+			const connectivity = await checkConnectivity(input);
+			if (!connectivity.ok) {
+				restoreEditor();
+				this.showError(`连通性校验失败: ${connectivity.detail}`);
+				return;
+			}
+
+			const saveResult = await saveCustomProvider(input, { overwrite: false });
+			restoreEditor();
+
+			if (!saveResult.ok) {
+				if ("conflict" in saveResult && saveResult.conflict) {
+					this.showError(`模型 ${input.modelId} 已存在。是否覆盖？`);
+					return;
+				}
+				this.showError("error" in saveResult ? saveResult.error : "保存失败");
+				return;
+			}
+
+			const providerId = `custom-${input.modelId}`;
+			await this.session.modelRuntime.refresh({ providers: [providerId] });
+			await this.updateAvailableProviderCount();
+			this.footer.invalidate();
+			this.showStatus(`已添加模型 ${input.modelId}，用 /model 选择`);
+		} catch (error: unknown) {
+			restoreEditor();
+			const errorMsg = error instanceof Error ? error.message : String(error);
+			if (errorMsg === "Login cancelled") {
+				this.ui.requestRender();
+			} else {
+				this.showError(`向导失败: ${errorMsg}`);
+			}
+		}
+	}
+
+	private async showWizardFormatStep(dialog: LoginDialogComponent): Promise<CustomApiFormat> {
+		return new Promise((resolve, reject) => {
+			const selector = new ExtensionSelectorComponent(
+				"选择接口格式",
+				["OpenAI Chat Completions", "Anthropic Messages"],
+				(option) => {
+					resolve(option === "OpenAI Chat Completions" ? "openai-completions" : "anthropic-messages");
+				},
+				() => reject(new Error("Login cancelled")),
+			);
+			this.editorContainer.clear();
+			this.editorContainer.addChild(selector);
+			this.ui.setFocus(selector);
+			this.ui.requestRender();
+			selector.dispose = () => {};
+		});
+	}
+
+	private async showWizardInputStep(dialog: LoginDialogComponent, message: string, placeholder: string): Promise<string> {
+		return dialog.showPrompt(message, placeholder);
+	}
+
+	private async showWizardReasoningStep(dialog: LoginDialogComponent): Promise<boolean> {
+		return new Promise((resolve, reject) => {
+			const selector = new ExtensionSelectorComponent(
+				"该模型是否支持思考",
+				["支持思考", "不支持思考"],
+				(option) => {
+					resolve(option === "支持思考");
+				},
+				() => reject(new Error("Login cancelled")),
+			);
+			this.editorContainer.clear();
+			this.editorContainer.addChild(selector);
+			this.ui.setFocus(selector);
+			this.ui.requestRender();
+			selector.dispose = () => {};
 		});
 	}
 

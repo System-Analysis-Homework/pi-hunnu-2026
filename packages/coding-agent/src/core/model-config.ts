@@ -1,6 +1,7 @@
 /** Immutable, credential-blind models.json snapshot. */
 
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile, rename, mkdir } from "node:fs/promises";
+import { dirname } from "node:path";
 import { type Static, Type } from "typebox";
 import { Compile } from "typebox/compile";
 import type { TLocalizedValidationError } from "typebox/error";
@@ -216,5 +217,31 @@ export class ModelConfig {
 
 	getError(): string | undefined {
 		return this.error;
+	}
+
+	/** Save a provider config to models.json, merging with existing content. Writes atomically via temp file. */
+	static async saveProvider(
+		modelsJsonPath: string,
+		providerId: string,
+		provider: ModelsJsonProvider,
+	): Promise<void> {
+		const path = normalizePath(modelsJsonPath);
+		let existing: Record<string, unknown> = {};
+		try {
+			const content = await readFile(path, "utf-8");
+			const parsed = JSON.parse(stripJsonComments(stripBom(content)));
+			if (typeof parsed === "object" && parsed !== null) existing = parsed as Record<string, unknown>;
+		} catch {
+			// File doesn't exist or is invalid; start fresh.
+		}
+
+		const providers = { ...((existing.providers ?? {}) as Record<string, ModelsJsonProvider>), [providerId]: provider };
+		const updated = { ...existing, providers };
+
+		const dir = dirname(path);
+		await mkdir(dir, { recursive: true });
+		const tempPath = `${path}.tmp`;
+		await writeFile(tempPath, JSON.stringify(updated, null, 2), "utf-8");
+		await rename(tempPath, path);
 	}
 }
