@@ -67,6 +67,7 @@ import {
 	VERSION,
 } from "../../config.ts";
 import { type AgentSession, type AgentSessionEvent, parseSkillBlock } from "../../core/agent-session.ts";
+import { undoLastCheckpoint } from "../../core/checkpoints.ts";
 import { type AgentSessionRuntime, SessionImportFileNotFoundError } from "../../core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
 import {
@@ -3429,6 +3430,15 @@ export class InteractiveMode {
 			if (text === "/new") {
 				this.editor.setText("");
 				await this.handleClearCommand();
+				return;
+			}
+			if (text === "/undo") {
+				this.editor.setText("");
+				const result = undoLastCheckpoint({
+					cwd: this.sessionManager.getCwd(),
+					sessionId: this.sessionManager.getSessionId(),
+				});
+				this.showStatus(result.message);
 				return;
 			}
 			if (text === "/compact" || text.startsWith("/compact ")) {
